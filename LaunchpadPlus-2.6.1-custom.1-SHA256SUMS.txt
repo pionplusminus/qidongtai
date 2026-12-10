@@ -1,0 +1,4 @@
+a601682745dd50aa29b55b1ecc71eb43145bdcd6ea79d7982b94cba5e2441650  LaunchpadPlus-2.6.1-custom.1-macOS26-arm64.dmg
+772837af662bc164cf8637940e25927ada965fb992edf4e60278e92831abb906  LaunchpadPlus-2.6.1-custom.1-source.zip
+9f638994ff55b6ba6ed96b5a6de0db04aea893ff300d47a49095d7bfc4be2429  LaunchpadPlus-2.6.1-custom.1-发布说明.txt
+ac9fdafdce9feb05869717a4793155d20906e0bb8eaa4856ce34451da41216c2  LaunchpadPlus-2.6.1-custom.1-来源与许可.txt

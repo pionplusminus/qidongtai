@@ -1,0 +1,19 @@
+启动台+ Custom 上游来源说明
+
+定制发布标识：v2.6.1-custom.1
+构建号：58.8
+
+上游项目：dy21288/launchpad-plus
+项目地址：https://github.com/dy21288/launchpad-plus
+所依据的版本：v2.6.1
+所依据的提交：1f1010fbbc8dd844a11a90d5ee41a40cf6a2f680
+提交地址：https://github.com/dy21288/launchpad-plus/commit/1f1010fbbc8dd844a11a90d5ee41a40cf6a2f680
+
+本包是在上述源码基础上制作的独立定制发行版。主要修改包括 macOS 26 构建目标、紧凑浅色磨砂面板、较大的粗体文字、本机动态使用排序及首次安装默认功能。
+
+上游应用的原有版权标记为：
+© 2026 Launchpad+ · Free
+
+上述上游源码快照没有附带 LICENSE 文件。本包未为上游代码新增 MIT、Apache 或其他许可证。公开发布前，请核对上游的授权与再分发条件，并保留必要的原作者及来源说明。
+
+本文件用于记录来源和现有授权信息，不构成新的软件许可证。

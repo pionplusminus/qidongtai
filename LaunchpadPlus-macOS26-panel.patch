@@ -1,0 +1,1209 @@
+diff --git a/Sources/Clipboard.swift b/Sources/Clipboard.swift
+index 3055750..9342a7b 100644
+--- a/Sources/Clipboard.swift
++++ b/Sources/Clipboard.swift
+@@ -55,6 +55,8 @@ final class ClipboardHistory: ObservableObject {
+     }
+ 
+     private func check() {
++        // 本机部署：仅启用启动台时，不读取或记录剪贴板。
++        guard AppSettings.shared.data.clipHotOn || AppSettings.shared.data.spotlightOn else { return }
+         let pb = NSPasteboard.general
+         guard pb.changeCount != lastCount else { return }
+         lastCount = pb.changeCount
+diff --git a/Sources/Settings.swift b/Sources/Settings.swift
+index d06e071..2d5ffea 100644
+--- a/Sources/Settings.swift
++++ b/Sources/Settings.swift
+@@ -29,8 +29,9 @@ struct SettingsData: Codable, Equatable {
+     var askHotMods = 768         // 截图问 AI 的快捷键：修饰键（768 = ⇧⌘）
+     var askFirst = false         // 搜索框里打的字：false =「在网上搜索」排在「问 AI」上面，true = 反过来
+     var moreIcons = false        // 每页图标：false = 标准 7 列 × 5 行（和系统原版一样），true = 更多 8 列 × 5 行
+-    var pageCols: Int { moreIcons ? 8 : 7 }
+-    static let pageRows = 5
++    var autoSortByUsage = true   // 隐藏面板时动态按本机使用情况更新排列
++    var pageCols: Int { moreIcons ? 7 : 6 }
++    static let pageRows = 4
+ 
+     /// 键盘映射默认带一条：大写锁定 → 回车
+     static let defaultKeyMaps = [KeyMap(from: KeyRemap.capsLock, to: 0x700000028)]
+@@ -73,6 +74,7 @@ struct SettingsData: Codable, Equatable {
+         // 以前能自己选几列几行：比 7×5 多的算「更多」
+         let oldCols = try old.decodeIfPresent(Int.self, forKey: .pageCols) ?? 7, oldRows = try old.decodeIfPresent(Int.self, forKey: .pageRows) ?? 5
+         moreIcons = try c.decodeIfPresent(Bool.self, forKey: .moreIcons) ?? (oldCols > 7 || oldRows > 5)
++        autoSortByUsage = try c.decodeIfPresent(Bool.self, forKey: .autoSortByUsage) ?? def.autoSortByUsage
+     }
+ }
+ 
+@@ -718,11 +720,18 @@ struct SettingsPaneView: View {
+                     }
+                 }
+                 Toggle(L("打开启动台时显示菜单栏", "Show menu bar while Launchpad is open", "Mostrar la barra de menús con Launchpad abierto", "إظهار شريط القوائم أثناء فتح Launchpad"), isOn: $settings.data.showMenuBar)
++                Toggle(isOn: $settings.data.autoSortByUsage) {
++                    VStack(alignment: .leading, spacing: 2) {
++                        Text(L("按使用频率自动排列", "Automatically arrange by use"))
++                        Text(L("关闭面板后更新，选择应用时位置保持稳定；有自建文件夹时暂停。", "Updates while closed so icons stay still while you choose. Pauses for custom folders."))
++                            .font(.footnote).foregroundStyle(.secondary)
++                    }
++                }
+                 // 每页图标只给两种（像系统设置里选显示器分辨率）：默认（7×5，和系统原版一样）、更多（8×5，选中了才写出 8 × 5）。换了以后排列不打乱，一页放不下的挪到后面一页
+                 LabeledContent(L("每页图标", "Icons per page", "Iconos por página", "الأيقونات في كل صفحة")) {
+                     Picker("", selection: $settings.data.moreIcons) {
+                         Text(L("默认", "Default", "Predeterminado", "افتراضي")).tag(false)
+-                        Text(L("更多", "More", "Más", "أكثر") + (settings.data.moreIcons ? "  8 × 5" : "")).tag(true)
++                        Text(L("更多", "More", "Más", "أكثر") + (settings.data.moreIcons ? "  7 × 4" : "")).tag(true)
+                     }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                 }
+             } footer: {
+@@ -841,7 +850,8 @@ enum Permissions {
+                          }, important: true))
+         list.append(Item(name: L("读取剪贴板", "Clipboard access", "Acceso al portapapeles", "الوصول إلى الحافظة"), why: L("「最近拷贝」要记住拷贝过的内容", "Lets Recent Copies remember what you copy", "Permite que Copias recientes recuerde lo que copias", "يتيح للنسخ الأخيرة تذكّر ما تنسخه"),
+                          ok: { ClipboardHistory.needsPermission ? ClipboardHistory.readAllowed : nil },
+-                         fix: { _ = NSPasteboard.general.string(forType: .string); open(privacy + "?Privacy_Pasteboard") }, onMain: true))
++                         fix: { _ = NSPasteboard.general.string(forType: .string); open(privacy + "?Privacy_Pasteboard") },
++                         needed: { AppSettings.shared.data.clipHotOn || AppSettings.shared.data.spotlightOn }, onMain: true))
+         list.append(Item(name: L("录屏与系统录音", "Screen & System Audio Recording", "Grabación de pantalla y audio del sistema", "تسجيل الشاشة وصوت النظام"), why: L("「截图问 AI」要截下你框选的那一块屏幕", "Lets Ask AI capture the part of the screen you select", "Permite que Preguntar a la IA capture la zona de pantalla que selecciones", "يتيح لميزة اسأل الذكاء الاصطناعي التقاط الجزء الذي تحدده من الشاشة"),
+                          ok: { AppSettings.shared.data.askOn ? CGPreflightScreenCaptureAccess() : nil },
+                          fix: { CGRequestScreenCaptureAccess(); open(privacy + "?Privacy_ScreenCapture") }))
+@@ -908,7 +918,8 @@ enum Permissions {
+         #if PERSONAL
+         _ = try? FileManager.default.contentsOfDirectory(atPath: NSHomeDirectory() + "/Documents/PY")
+         #endif
+-        if ClipboardHistory.needsPermission && !ClipboardHistory.readAllowed {
++        if (AppSettings.shared.data.clipHotOn || AppSettings.shared.data.spotlightOn)
++            && ClipboardHistory.needsPermission && !ClipboardHistory.readAllowed {
+             _ = NSPasteboard.general.string(forType: .string)   // 让系统自己问一次
+         }
+     }
+diff --git a/Sources/State.swift b/Sources/State.swift
+index 172c433..6ec7711 100644
+--- a/Sources/State.swift
++++ b/Sources/State.swift
+@@ -7,9 +7,9 @@ import SwiftUI
+ struct Geo: Equatable {
+     var size = CGSize(width: 1440, height: 900)
+     var top: CGFloat = 25, left: CGFloat = 0, bottom: CGFloat = 0, right: CGFloat = 0
+-    var cols = 7, rows = 5                // 标准和系统原版一样 7 列 × 5 行；设置里选「更多」是 8 列 × 5 行
++    var cols = 6, rows = 4                // 居中面板：标准 6 列 × 4 行；「更多」为 7 列 × 4 行
+     var scale: CGFloat = 1
+-    var labelFont: CGFloat = 13           // 图标名字的字号（按图标大小自动算，设置里也可以自己定）
++    var labelFont: CGFloat = 21           // 放大名称字号，补偿面板整体缩放后的可读性
+ 
+     /// 名字那一行的高度、图标下面一共占多少（间隔 6 + 名字一行）
+     var labelLine: CGFloat { ceil(labelFont * 1.22) }
+@@ -18,23 +18,18 @@ struct Geo: Equatable {
+     static let pitch: CGFloat = 1.7
+     static let rowPitch: CGFloat = 1.28
+ 
+-    /// 定每页几列几行（标准 7×5，和系统原版一样；更多 8×5）。
+-    /// 图标、间距按 13.3 寸 MacBook Air 上的比例跟着屏幕等比放大（Air 上图标 97 点，27 寸 5K 171 点，32 寸 6K 206 点）；
+-    /// 名字在 Air 上 13 点（和原版启动台一样），大屏上跟着图标放大一半的比例：名字 = 13 × √(图标 ÷ 97)，取到 0.5 点，最大 15.5 点。
+-    /// 苹果自己的规矩：Mac 上的字不跟着屏幕放大，访达图标再大、名字最多也只能调到 16 点。名字跟图标一样放大（5K 24 点）、
+-    /// 放大一半（5K 18 点）都有 5K 用户说「太安卓」，固定 13.5 在 5K 上又小得不成比例；所以大屏上适度放大、16 点封顶
+-    /// （Air 13、14 寸 13.5、16 寸和 4K 14.5～15、5K 和 6K 15.5），字用常规粗细加淡阴影。名字大了多占一点高度，图标跟着收一点，所以算两遍。
+-    /// 8×5 列多了图标小一点，名字也跟着小一点；列距、行距和图标的比例和 7×5 一样（行不会被拉开，整块上下居中）
++    /// 标准6×4、更多7×4；在紧凑面板里使用较大的逻辑字号。
++    /// 名称高度计入布局，避免放大加粗后挤到下一行图标。
+     mutating func autoFit(cols c: Int, rows r: Int) {
+-        cols = max(7, c)
+-        rows = max(5, r)
++        cols = max(6, c)
++        rows = max(4, r)
+         labelFont = Geo.labelBase
+         for _ in 0..<2 { labelFont = Geo.label(for: iconSize) }
+     }
+-    static let labelBase: CGFloat = 13   // Air 上图标 97 点时名字的字号
++    static let labelBase: CGFloat = 21
+     static func label(for icon: CGFloat) -> CGFloat {
+         let v = labelBase * (max(icon, 1) / 97).squareRoot()
+-        return min(15.5, max(12, (v * 2).rounded() / 2))   // 封顶也跟着基准小半号（16 → 15.5）
++        return min(24, max(20, (v * 2).rounded() / 2))
+     }
+ 
+     var W: CGFloat { size.width }
+@@ -45,12 +40,10 @@ struct Geo: Equatable {
+     var areaTop: CGFloat { max(top, 24) }
+     var areaMidX: CGFloat { (left + (W - right)) / 2 }
+     var areaWidth: CGFloat { W - left - right }
+-    /// 全能搜索框：和 Siri AI 的输入条一样 520×86（27.3 实测，系统定死的，两头全圆，不跟屏幕变），左右居中；
+-    /// 上下也和 Siri AI 的输入条一样高：紧贴菜单栏下面（2026-12-02 我要的，截图量的；以前空 14 点，切到 Siri AI 时输入条比搜索框高一截），
+-    /// 自己占一条，图标网格从它下面 8 点开始排。
++    /// 面板内的搜索框保持紧凑，左右居中；图标网格从它下面 8 点开始排。
+     /// 下面的搜索结果、最近拷贝也是这么宽，每行和 Siri AI 的候选一样高（62 点）
+-    static let siriWidth: CGFloat = 520
+-    static let siriHeight: CGFloat = 86
++    static let siriWidth: CGFloat = 420
++    static let siriHeight: CGFloat = 60
+     static let rowHeight: CGFloat = 62
+     var searchRect: CGRect {
+         let w = min(Geo.siriWidth, max(300, areaWidth - 40)), h = Geo.siriHeight
+@@ -60,11 +53,9 @@ struct Geo: Equatable {
+     /// 打开 / 关闭时缩放的中心：图标区域的正中（程序坞在一边时不是屏幕正中）
+     var zoomAnchor: UnitPoint { UnitPoint(x: areaMidX / max(W, 1), y: gridRect.midY / max(H, 1)) }
+     var gridRect: CGRect {
+-        let mx = W * 0.061
+-        var x0 = left + mx, x1 = W - right - mx
+-        // 每列 pitch 个图标宽（不按屏幕宽度平分，左右不会空得太开；带鱼屏两边留空），整块图标区在启动台区域里居中
+-        let maxW = CGFloat(cols) * baseIcon * Geo.pitch
+-        if x1 - x0 > maxW { let mid = (x0 + x1) / 2; x0 = mid - maxW / 2; x1 = mid + maxW / 2 }
++        // 收紧两侧留白；保持图标大小，只让各列使用面板可用宽度。
++        let mx = min(24, W * 0.02)
++        let x0 = left + mx, x1 = W - right - mx
+         var y0 = searchRect.maxY + 8, y1 = dotsY - 26   // 从搜索框下面开始，不和搜索框挤在一起
+         // 图标被宽度限住时（8 列、屏幕不够宽）：行距跟着图标收，和 7×5 一样的比例，整块上下居中
+         let maxH = CGFloat(rows) * (baseIcon * Geo.rowPitch + labelBlock)
+@@ -75,7 +66,7 @@ struct Geo: Equatable {
+     /// 图标大小按「没有程序坞」的整块屏幕算：程序坞在下面、左边、右边，图标都一样大（只是摆的位置让开程序坞）；
+     /// 实际格子放不下时才缩
+     private var fullW: CGFloat { W * (1 - 2 * 0.061) }
+-    private var fullH: CGFloat { max(200, H - 36 - 26 - areaTop - 80) }
++    private var fullH: CGFloat { max(200, H - 36 - 26 - areaTop - Geo.siriHeight - 8) }
+     private var baseIcon: CGFloat {
+         min(fullW / CGFloat(cols) / Geo.pitch, (fullH / CGFloat(rows) - labelBlock) / Geo.rowPitch) * scale
+     }
+@@ -555,11 +546,12 @@ final class IconStore: ObservableObject {
+ struct AppUse {
+     var days = 0          // 最近 30 天里有几天用过
+     var minutes = 0.0     // 最近 30 天在前台的总分钟（屏幕使用时间记的，要完全磁盘访问权限）
++    var activations = 0   // 启动台+在本机记下的有效前台使用次数
+     var last: Date?       // 最后一次用
+     var running = false   // 现在开着（程序坞里有它）
+     /// 分数：用的天数最重要，其次是在前台的时间；开着的、最近用过的加一点
+     var score: Double {
+-        var s = Double(days) * 10 + log2(1 + minutes) * 10
++        var s = Double(days) * 10 + log2(1 + minutes) * 10 + log2(1 + Double(activations)) * 12
+         if running { s += 15 }
+         if let last {
+             let d = -last.timeIntervalSinceNow / 86400
+@@ -568,7 +560,7 @@ struct AppUse {
+         return s
+     }
+     /// 算常用、摆在外面：一个月里用过两天以上、在前台十分钟以上、或者现在开着；只用过一次的不算
+-    var often: Bool { days >= 2 || minutes >= 10 || running }
++    var often: Bool { days >= 2 || minutes >= 10 || activations >= 2 || running }
+ }
+ 
+ enum AppUsage {
+@@ -576,8 +568,10 @@ enum AppUsage {
+ 
+     /// 每个 App（按路径）用得多少：聚焦记的每天用过没有 + 屏幕使用时间 + 现在开着没有
+     /// running：开着、程序坞里有图标的；agents：开着但只在菜单栏的（AdGuard 这类开机自己开、平时不点开的）
+-    static func collect(_ list: [AppInfo], running: Set<String>, agents: Set<String>) -> [String: AppUse] {
++    static func collect(_ list: [AppInfo], running: Set<String>, agents: Set<String>,
++                        tracked: [String: UsageTracking.Summary]? = nil) -> [String: AppUse] {
+         let since = Date().addingTimeInterval(-window)
++        let tracked = tracked ?? UsageTracking.shared.snapshot(since: since)
+         let screen = screenTime(since: since)
+         var out: [String: AppUse] = [:]
+         for a in list {
+@@ -597,7 +591,13 @@ enum AppUsage {
+                 u.days = max(u.days, st.days)
+                 if st.last > (u.last ?? .distantPast) { u.last = st.last }
+             }
+-            if let b = a.bundleID { u.running = running.contains(b) }
++            if let b = a.bundleID, let local = tracked[b] {
++                u.days = max(u.days, local.days)
++                u.minutes = max(u.minutes, local.minutes)   // 不重复累加屏幕使用时间中已有的分钟
++                u.activations = local.activations
++                if let last = local.last, last > (u.last ?? .distantPast) { u.last = last }
++            }
++            if let b = a.bundleID { u.running = running.contains(b) && b != Bundle.main.bundleIdentifier }
+             out[a.id] = u
+         }
+         return out
+@@ -1053,58 +1053,84 @@ final class LauncherState: ObservableObject {
+     /// 第一次打开（没有排列文件）：电脑用了一阵、读得到使用记录就用自适应布局，新电脑用默认布局
+     func firstPages(_ list: [AppInfo]) -> [[Item]] {
+         let r = usagePages(list)
+-        return r.shown >= Self.minUsedApps ? r.pages : defaultPages(list)
++        return r.used >= Self.minUsedApps ? r.pages : defaultPages(list)
+     }
+ 
+-    /// 自适应布局（给用了一阵的电脑、老用户）：第一个是「其他」文件夹（不怎么用的），后面按用得多少排（最常用的在最前面），最多两页；
+-    /// 两页放不下的、最近一个月几乎没用过的、搜索里屏蔽的（不喜欢的）都进「其他」。
+-    /// 自己建的文件夹原样保留（里面搜索里屏蔽的拿出来放进「其他」），按里面最常用的那个排位置
+-    func usagePages(_ list: [AppInfo]) -> (pages: [[Item]], shown: Int, folded: Int) {
++    /// 按使用频率排列全部应用，只把排名最后 20 个收进末尾的 Other。
++    /// 不限制总页数；使用分数相同的应用按名称和路径稳定排列。
++    func usagePages(_ list: [AppInfo]) -> (pages: [[Item]], shown: Int, folded: Int, used: Int) {
+         let live = NSWorkspace.shared.runningApplications
+         let use = AppUsage.collect(list, running: Set(live.filter { $0.activationPolicy == .regular }.compactMap { $0.bundleIdentifier }),
+                                    agents: Set(live.filter { $0.activationPolicy != .regular }.compactMap { $0.bundleIdentifier }))
++        return Self.rankedUsagePages(list, use: use, perPage: geo.perPage, otherID: existingOtherFolderID)
++    }
++
++    private var existingOtherFolderID: String? {
++        pages.flatMap { $0 }.compactMap { $0.folder }.first { Self.otherFolderNames.contains($0.name) }?.id
++    }
++
++    private static func rankedUsagePages(_ list: [AppInfo], use: [String: AppUse], perPage: Int,
++                                         otherID: String?) -> (pages: [[Item]], shown: Int, folded: Int, used: Int) {
+         let names = Dictionary(list.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+         func score(_ id: String) -> Double { use[id]?.score ?? 0 }
+-        func byScore(_ a: String, _ b: String) -> Bool {
++        let ranked = Set(list.map { $0.id }).sorted { a, b in
+             let sa = score(a), sb = score(b)
+             if sa != sb { return sa > sb }
+-            return (names[a] ?? a).localizedStandardCompare(names[b] ?? b) == .orderedAscending
+-        }
+-        // 搜索里屏蔽的 App = 不喜欢的：不管用得多少都进「其他」
+-        let hidden = Set(list.filter { HiddenApps.isHidden($0) }.map { $0.id })
+-        // 自己建的文件夹（不是「其他」）留着
+-        var keep: [Folder] = []
+-        for page in pages {
+-            for item in page {
+-                guard var f = item.folder, !Self.otherFolderNames.contains(f.name) else { continue }
+-                f.apps.removeAll { hidden.contains($0) }
+-                if !f.apps.isEmpty { keep.append(f) }
+-            }
+-        }
+-        let inKept = Set(keep.flatMap { $0.apps })
+-        let loose = list.map { $0.id }.filter { !inKept.contains($0) }
+-        func outside(_ id: String) -> Bool { !hidden.contains(id) && (use[id]?.often == true || fresh.contains(id)) }
+-        var shown = loose.filter(outside).sorted(by: byScore)
+-        var folded = loose.filter { !outside($0) }
+-        // 最多两页：第一格给「其他」，自己的文件夹也各占一格
+-        let slots = max(0, 2 * geo.perPage - 1 - keep.count)
+-        if shown.count > slots {
+-            folded += shown[slots...]
+-            shown = Array(shown.prefix(slots))
+-        }
+-        folded.sort { a, b in hidden.contains(a) != hidden.contains(b) ? !hidden.contains(a) : byScore(a, b) }   // 屏蔽的放在「其他」最后
+-        // 自己的文件夹按里面最常用的那个，插进常用 App 里
+-        var units: [(Double, Item)] = shown.map { (score($0), .app($0)) }
+-        for f in keep { units.append((f.apps.map(score).max() ?? 0, .folder(f))) }
+-        units.sort { $0.0 > $1.0 }   // 稳定排序：分数一样时保持上面按名字排好的顺序
+-        var items: [Item] = []
++            let order = (names[a] ?? a).localizedStandardCompare(names[b] ?? b)
++            return order == .orderedSame ? a < b : order == .orderedAscending
++        }
++        // 至少留一个应用在外面；本机 121 个应用会展开 101 个、收起 20 个。
++        let foldedCount = min(20, max(0, ranked.count - 1))
++        let shown = Array(ranked.dropLast(foldedCount))
++        let folded = Array(ranked.suffix(foldedCount))
++        var items = shown.map { Item.app($0) }
+         if !folded.isEmpty {
+-            items.append(.folder(Folder(id: UUID().uuidString, name: L("其他", "Other", "Otros", "أخرى"), apps: folded)))
++            items.append(.folder(Folder(id: otherID ?? UUID().uuidString,
++                                        name: L("其他", "Other", "Otros", "أخرى"), apps: folded)))
+         }
+-        items += units.map { $0.1 }
+-        let per = geo.perPage
++        let per = max(1, perPage)
+         let ps = stride(from: 0, to: items.count, by: per).map { Array(items[$0..<min($0 + per, items.count)]) }
+-        return (ps.isEmpty ? [[]] : ps, shown.count, folded.count)
++        return (ps.isEmpty ? [[]] : ps, shown.count, folded.count, use.values.filter { $0.often }.count)
++    }
++
++    private var usageRefreshBusy = false
++
++    /// 调用方只在面板完全隐藏时允许应用；计算期间不读或改界面状态。
++    /// 用户若建立了自己的文件夹，自动排列暂缓，避免拆散手工整理。
++    @discardableResult
++    func refreshUsageRanking(ifAllowed: @escaping () -> Bool = { true }) -> Bool {
++        guard !usageRefreshBusy, ifAllowed(), draggingID == nil, !landing, !editing, !renaming,
++              !apps.isEmpty,
++              !pages.flatMap({ $0 }).contains(where: { item in
++                  item.folder.map { !Self.otherFolderNames.contains($0.name) } ?? false
++              }) else { return false }
++        let baselinePages = pages, baselineApps = apps, perPage = geo.perPage
++        let list = Array(baselineApps.values), otherID = existingOtherFolderID
++        let live = NSWorkspace.shared.runningApplications
++        let running = Set(live.filter { $0.activationPolicy == .regular }.compactMap { $0.bundleIdentifier })
++        let agents = Set(live.filter { $0.activationPolicy != .regular }.compactMap { $0.bundleIdentifier })
++        let tracked = UsageTracking.shared.snapshot(since: Date().addingTimeInterval(-AppUsage.window))
++        usageRefreshBusy = true
++        DispatchQueue.global(qos: .utility).async { [weak self] in
++            let use = AppUsage.collect(list, running: running, agents: agents, tracked: tracked)
++            let plan = Self.rankedUsagePages(list, use: use, perPage: perPage, otherID: otherID)
++            DispatchQueue.main.async {
++                guard let self else { return }
++                self.usageRefreshBusy = false
++                guard ifAllowed(), self.pages == baselinePages, self.apps == baselineApps,
++                      self.geo.perPage == perPage, self.draggingID == nil,
++                      !self.landing, !self.editing, !self.renaming,
++                      plan.pages != self.pages else { return }
++                self.pages = plan.pages
++                self.currentPage = 0
++                self.pageDrag = 0
++                self.selected = nil
++                self.openFolderID = nil
++                self.save()
++                self.host?.pageJump()
++            }
++        }
++        return true
+     }
+ 
+     /// 设置里的「默认布局」：排回新电脑的样子
+@@ -1114,10 +1140,10 @@ final class LauncherState: ObservableObject {
+     }
+ 
+     /// 设置里的「自适应布局」：先算好（确认框里要说排完外面几个、「其他」里几个），点了确认再用 apply 换上
+-    func usagePlan() -> (list: [AppInfo], pages: [[Item]], shown: Int, folded: Int) {
++    func usagePlan() -> (list: [AppInfo], pages: [[Item]], shown: Int, folded: Int, used: Int) {
+         let list = AppScanner.scan()
+         let r = usagePages(list)
+-        return (list, r.pages, r.shown, r.folded)
++        return (list, r.pages, r.shown, r.folded, r.used)
+     }
+ 
+     /// 换上新的排列
+@@ -2465,26 +2491,8 @@ final class LauncherState: ObservableObject {
+         return Array(hits.prefix(30).map { $0.hit })
+     }
+ 
+-    /// 打开时看一眼启动台背后有多亮（不用任何权限：窗口摆在哪 + 壁纸估；在后台算，几十毫秒，图标淡入前就好了），定图标名字的样子：
+-    /// 启动台固定用深色玻璃：白字，背后越亮字越不透明、阴影越浓；开了「降低透明度」（玻璃不透明了）用系统文字颜色。玻璃本身只用系统官方的，不动它
++    /// 原生浅色磨砂背景使用系统深灰文字，避免亮背景上的白字阴影。
+     func refreshLabelInk(screen: CGRect, below window: CGWindowID, on nsScreen: NSScreen?) {
+-        let opaque = SystemLook.reduceTransparency
+-        let onDark = !opaque
+-        if !onDark { labelInk = nil }
+-        let systemDark = SystemLook.dark, tint = SystemLook.glassTint
+-        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+-            let wall = nsScreen.flatMap { NSWorkspace.shared.desktopImageURL(for: $0) }   // 要等系统回话，放后台
+-            let lum = Backdrop.brightness(screen: screen, below: window, dark: systemDark, wallpaper: wall)
+-            DispatchQueue.main.async {
+-                guard let self else { return }
+-                if onDark {
+-                    // 背后平均亮度换回 sRGB 灰度，透过系统深色玻璃之后有多亮
+-                    let v = lum <= 0.0031308 ? 12.92 * lum : 1.055 * pow(lum, 1 / 2.4) - 0.055
+-                    let c = Backdrop.throughGlass(v, tint: tint)
+-                    let ink = Ink.onDarkGlass(Ink.relLum((c, c, c)))
+-                    if self.labelInk != ink { self.labelInk = ink }
+-                }
+-            }
+-        }
++        if labelInk != nil { labelInk = nil }
+     }
+ }
+diff --git a/Sources/Views.swift b/Sources/Views.swift
+index 6ff849e..0c080e2 100644
+--- a/Sources/Views.swift
++++ b/Sources/Views.swift
+@@ -14,7 +14,8 @@ struct LauncherView: View {
+         ZStack(alignment: .topLeading) {
+             // 图标网格在下面另一层（GridLayer，由系统图层动画左右滑、变糊变暗）；这里只放页码点
+             if s.pageCount > 1 {
+-                PageDots(count: s.pageCount, current: s.currentPage, centers: g.dotCenters(s.pageCount), ink: s.labelInk)
++                LauncherPageNavigation(s: s)
++                    .position(x: g.areaMidX, y: g.dotsY)
+                     .opacity(s.handoff ? 0 : 1 - dimP)   // 交给 Siri AI 时只留搜索框
+                     .animation(.smooth(duration: 0.18), value: dimP == 1)
+             }
+@@ -54,18 +55,68 @@ struct LauncherView: View {
+     }
+ }
+ 
+-/// 启动台的背景：系统自适应的磨砂液态玻璃铺满整屏，单独一层放在图标下面。
+-/// 模糊、透明度、折射全由系统画，跟着「外观 → 液态玻璃」滑块、深浅色和辅助功能「降低透明度」走
++/// 采用 macOS 原生弹出面板的浅色磨砂材质。
++struct NativeLauncherMaterial: NSViewRepresentable {
++    func makeNSView(context: Context) -> NSVisualEffectView {
++        let view = NSVisualEffectView()
++        view.material = .popover
++        view.blendingMode = .behindWindow
++        view.state = .active
++        view.isEmphasized = false
++        view.appearance = NSAppearance(named: .aqua)
++        return view
++    }
++    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
++}
++
+ struct LauncherBackground: View {
+     @ObservedObject var s: LauncherState
+     var body: some View {
+-        Rectangle().fill(Color.clear)
+-            .glassEffect(.regular, in: Rectangle())   // 只用系统官方的深色透明玻璃，不另外压暗、不加边
++        let shape = RoundedRectangle(cornerRadius: 32, style: .continuous)
++        NativeLauncherMaterial()
++            .clipShape(shape)
++            .overlay(shape.strokeBorder(.white.opacity(0.55), lineWidth: 1))
+             .frame(width: s.geo.W, height: s.geo.H)
+             .ignoresSafeArea()
+     }
+ }
+ 
++/// 点击箭头、页码点或使用双指横滑都能翻页。
++struct LauncherPageNavigation: View {
++    @ObservedObject var s: LauncherState
++    var body: some View {
++        HStack(spacing: 14) {
++            Button { s.goToPage(s.currentPage - 1) } label: {
++                Image(systemName: "chevron.left").frame(width: 28, height: 28)
++            }
++            .disabled(s.currentPage == 0)
++            .accessibilityLabel(L("上一页", "Previous page"))
++            HStack(spacing: 10) {
++                ForEach(0..<s.pageCount, id: \.self) { page in
++                    Button { s.goToPage(page) } label: {
++                        Circle().fill(Color.primary.opacity(page == s.currentPage ? 0.8 : 0.24))
++                            .frame(width: 7, height: 7).frame(width: 16, height: 28)
++                    }
++                    .accessibilityLabel(L("第 \(page + 1) 页", "Page \(page + 1)"))
++                }
++            }
++            Text("\(s.currentPage + 1) / \(s.pageCount)")
++                .font(.system(size: 18, weight: .bold, design: .rounded)).monospacedDigit()
++                .foregroundStyle(.secondary)
++            Button { s.goToPage(s.currentPage + 1) } label: {
++                Image(systemName: "chevron.right").frame(width: 28, height: 28)
++            }
++            .disabled(s.currentPage == s.pageCount - 1)
++            .accessibilityLabel(L("下一页", "Next page"))
++        }
++        .font(.system(size: 12, weight: .semibold))
++        .foregroundStyle(.primary)
++        .buttonStyle(.plain)
++        .padding(.horizontal, 12).padding(.vertical, 3)
++        .background { Capsule().fill(.clear).glassEffect(.regular, in: Capsule()) }
++    }
++}
++
+ 
+ /// 框选的选框：和访达一样的半透明框，浅色 / 深色模式都看得清
+ struct MarqueeBox: View {
+@@ -194,7 +245,8 @@ struct TileView: View {
+                     Circle().fill(picked ? Color.white : Color(red: 0.04, green: 0.52, blue: 1)).frame(width: d, height: d)
+                 }
+                 Text(name)
+-                    .font(.system(size: labelFont, weight: .regular))
++                    .font(.system(size: labelFont, weight: .bold))
++                    .minimumScaleFactor(0.85)
+                     .foregroundStyle(picked ? AnyShapeStyle(Color.white) : ink.map { AnyShapeStyle($0.color.opacity($0.opacity)) } ?? AnyShapeStyle(.primary))
+                     .shadow(color: .black.opacity(ink != nil && !picked ? 0.4 : 0), radius: 1.5, y: 0.5)   // 直接放在背景玻璃上的白字：常规粗细，底下垫一层淡阴影（和原版启动台一样），不发虚也不显重
+                     .lineLimit(1)
+@@ -364,14 +416,14 @@ struct SearchBox: View {
+                     .frame(width: 28)
+                 if empty {
+                     Text(L("搜索", "Search", "Buscar", "بحث"))
+-                        .font(.system(size: 22))
++                        .font(.system(size: 30, weight: .bold))
+                         .foregroundStyle(hint)
+                         .padding(.leading, 6)
+                 }
+                 Spacer(minLength: 12)
+                 if empty {
+-                    Text(L("双指下拉 → Siri", "Two-finger swipe down → Siri", "Desliza dos dedos abajo → Siri", "اسحب بإصبعين للأسفل ← \u{2066}Siri\u{2069}"))
+-                        .font(.system(size: 15, weight: .medium))
++                    Text(L("双指下拉 → Siri", "Swipe down → Siri", "Desliza dos dedos abajo → Siri", "اسحب بإصبعين للأسفل ← \u{2066}Siri\u{2069}"))
++                        .font(.system(size: 19, weight: .semibold))
+                         .foregroundStyle(hint)
+                         .opacity(strong ? 1 : 0.75)
+                         .lineLimit(1)
+@@ -412,7 +464,7 @@ struct SearchFieldRep: NSViewRepresentable {
+         f.isBordered = false
+         f.drawsBackground = false
+         f.focusRingType = .none
+-        f.font = .systemFont(ofSize: 22)   // 和提示字「搜索」、Siri AI 输入条里的字一样大（2026-12-01 晚上：搜索框改成和 Siri AI 一样 520×86，字从 16 加到 22）
++        f.font = .systemFont(ofSize: 30, weight: .bold)
+         f.textColor = .labelColor
+         let st = s
+         f.showsCaret = { [weak st] in st?.searchActive ?? false }
+@@ -450,7 +502,7 @@ struct TitleFieldRep: NSViewRepresentable {
+         f.drawsBackground = false
+         f.focusRingType = .none
+         f.alignment = .center
+-        f.font = .systemFont(ofSize: 28, weight: .semibold)
++        f.font = .systemFont(ofSize: 34, weight: .bold)
+         f.textColor = .labelColor
+         f.cell?.usesSingleLineMode = true
+         f.delegate = context.coordinator
+@@ -484,12 +536,12 @@ struct FolderLayer: View {
+                 Group {
+                     if s.renaming {
+                         TitleFieldRep(s: s, initial: f.name)
+-                            .frame(width: fg.title.width, height: 40)
++                            .frame(width: fg.title.width, height: 44)
+                             .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.08)))
+                     } else {
+                         let ink = s.labelInk   // 文件夹名直接在背景玻璃上：和图标名字同一套
+                         Text(f.name)
+-                            .font(.system(size: 28, weight: .semibold))
++                            .font(.system(size: 34, weight: .bold))
+                             .foregroundStyle(ink.map { AnyShapeStyle($0.color.opacity($0.opacity)) } ?? AnyShapeStyle(.primary))
+                             .lineLimit(1)
+                             .frame(width: fg.title.width)
+@@ -682,9 +734,9 @@ struct SpotRowView: View {
+             }
+             .frame(width: 38, height: 38)
+             VStack(alignment: .leading, spacing: 1) {
+-                Text(title).font(.system(size: 16.5)).foregroundStyle(selected ? Color.white : Color.primary).lineLimit(1).truncationMode(.middle)
++                Text(title).font(.system(size: 22, weight: .semibold)).foregroundStyle(selected ? Color.white : Color.primary).lineLimit(1).truncationMode(.middle)
+                 if let sub {
+-                    Text(sub).font(.system(size: 12.5)).foregroundStyle(selected ? Color.white.opacity(0.8) : Color.secondary)
++                    Text(sub).font(.system(size: 16, weight: .medium)).foregroundStyle(selected ? Color.white.opacity(0.8) : Color.secondary)
+                         .lineLimit(1).truncationMode(subTruncation)
+                 }
+             }
+diff --git a/Sources/main.swift b/Sources/main.swift
+index 8bb471a..a86c294 100644
+--- a/Sources/main.swift
++++ b/Sources/main.swift
+@@ -648,6 +648,7 @@ final class Controller: NSObject, NSApplicationDelegate {
+     /// 下拉的「满程」：60 点（捏合开关启动台是整个手势的满程，这里是搜索框一小块，范围小一些）；松手时过三分之一（20 点）算拉够
+     static let pullRange: CGFloat = 60
+     private var lastWheel = Date.distantPast
++    private var lastPreciseScroll: TimeInterval = -.infinity
+     private var editByOption = false
+     private var dockDragApps: [AppInfo] = []   // 正在拖进程序坞的 App（一起拖的可以有好几个）
+     private let launchedAt = Date()
+@@ -662,6 +663,7 @@ final class Controller: NSObject, NSApplicationDelegate {
+     private var lastOtherApp: NSRunningApplication?   // 最近一个在用的别的 App（关掉启动台后把焦点还给它）
+     private var dockReserve = false         // 程序坞原本自动隐藏、这次会浮出来：先给它留好位置
+     private var badgeTimer: Timer?
++    private var usageRankingTimer: Timer?
+     private enum Interactive { case showing, hiding }
+     private var interactive: Interactive?
+ 
+@@ -688,6 +690,8 @@ final class Controller: NSObject, NSApplicationDelegate {
+         DockControl.cleanupOldReveal()
+         SwipeGuard.restoreIfNeeded()
+         NSApp.setActivationPolicy(.regular)
++        if settings.data.autoSortByUsage { UsageTracking.shared.start() }
++        settings.save()
+         MenuBarControl.apply()   // 平时菜单栏跟系统设置一样藏不藏
+         // 每次到前台都对一遍（系统设置里中途改了自动隐藏，下次就跟上）
+         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+@@ -699,6 +703,9 @@ final class Controller: NSObject, NSApplicationDelegate {
+         updateGeo(for: NSScreen.main ?? NSScreen.screens[0])
+         state.bootstrap()
+         makeWindows()
++        usageRankingTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.refreshUsageRankingWhenHidden() }
++        usageRankingTimer?.tolerance = 10
++        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.refreshUsageRankingWhenHidden() }
+         NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown,
+                                                     .scrollWheel, .keyDown, .flagsChanged, .mouseMoved]) { [weak self] e in
+             self?.handle(e) ?? e
+@@ -871,6 +878,8 @@ final class Controller: NSObject, NSApplicationDelegate {
+ 
+     func applicationWillTerminate(_ n: Notification) {
+         quitting = true
++        usageRankingTimer?.invalidate()
++        UsageTracking.shared.stop()
+         tellGuard("x")   // 正在退出：这一会儿没心跳不算卡住
+         // 先还最要紧、最快的：⌘Tab、⌘空格、四指滑动
+         Switcher.shared.stop()
+@@ -900,6 +909,10 @@ final class Controller: NSObject, NSApplicationDelegate {
+             } else {
+                 show()
+             }
++        } else if visible {
++            // 面板已经打开时，再次激活只聚焦面板，避免打断横向滚动。
++            win.makeKeyAndOrderFront(nil)
++            focusForMode()
+         } else {
+             openSettings()
+         }
+@@ -937,9 +950,20 @@ final class Controller: NSObject, NSApplicationDelegate {
+ 
+     // MARK: 窗口
+ 
++    private static let panelScale: CGFloat = 2.0 / 3.0
++
++    private static func panelFrame(on screen: NSScreen) -> NSRect {
++        let f = screen.frame
++        let size = NSSize(width: f.width * 2 / 3 * panelScale, height: f.height * 2 / 3 * panelScale)
++        var panel = NSRect(x: f.midX - size.width / 2, y: f.midY - size.height / 2, width: size.width, height: size.height)
++        panel.origin.y = max(screen.visibleFrame.minY + 16, panel.origin.y - f.height * 0.08)
++        return panel
++    }
++
+     private func makeWindows() {
+-        let frame = (NSScreen.main ?? NSScreen.screens[0]).frame
++        let frame = Self.panelFrame(on: NSScreen.main ?? NSScreen.screens[0])
+         win = LauncherWindow(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
++        win.title = Lang.app
+         win.hidesOnDeactivate = false
+         win.isFloatingPanel = false
+         win.becomesKeyOnlyIfNeeded = false
+@@ -951,13 +975,16 @@ final class Controller: NSObject, NSApplicationDelegate {
+         win.isReleasedWhenClosed = false
+         win.animationBehavior = .none
+         win.acceptsMouseMovedEvents = true
+-        win.appearance = NSAppearance(named: .darkAqua)   // 启动台固定用系统深色玻璃（像 Siri AI），不跟系统浅色 / 深色变；搜索框、文件夹、搜索列表、最近拷贝都在这个窗口里。⌘Tab、设置、菜单栏菜单跟着系统
++        win.appearance = NSAppearance(named: .aqua)   // 与系统 Applications 弹出面板一致的浅色磨砂与深灰文字
+         // 背景（系统液态玻璃）单独放一个窗口，垫在图标窗口正下方，两个窗口一起出来、一起淡：
+         // 放在同一个窗口里时，图标一动（翻页、抖动、搜索）系统就把整屏玻璃重算一遍，集成显卡吃不消；
+         // 分开后玻璃是同一块官方液态玻璃，样子不变，M1 上翻页少用约 1/6 显卡、抖动少用约 1/3
+         let glassBase = NSView(frame: NSRect(origin: .zero, size: frame.size))
+         glassBase.autoresizingMask = [.width, .height]
++        glassBase.setBoundsSize(state.geo.size)
+         glassBase.wantsLayer = true
++        glassBase.layer?.cornerRadius = 32
++        glassBase.layer?.masksToBounds = true
+         glassBase.layer?.opacity = 0
+         backdrop = Self.host(glassBase.bounds, LauncherBackground(s: state))
+         backdrop.wantsLayer = true
+@@ -965,7 +992,7 @@ final class Controller: NSObject, NSApplicationDelegate {
+         let gw = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+         gw.isOpaque = false
+         gw.backgroundColor = .clear
+-        gw.hasShadow = false
++        gw.hasShadow = true
+         gw.ignoresMouseEvents = true   // 点击都落在上面的图标窗口
+         gw.level = Self.baseLevel
+         gw.collectionBehavior = win.collectionBehavior
+@@ -979,7 +1006,10 @@ final class Controller: NSObject, NSApplicationDelegate {
+         // 刚开始还半透明时图标几乎看不见，不会和桌面叠在一起显得发虚，也看不到图标缩放时的位移
+         let base = NSView(frame: NSRect(origin: .zero, size: frame.size))
+         base.autoresizingMask = [.width, .height]
++        base.setBoundsSize(state.geo.size)   // 保留原逻辑画布，图标、字体、间距一起缩为 2/3
+         base.wantsLayer = true   // 整屏淡入淡出淡的是它的图层
++        base.layer?.cornerRadius = 32
++        base.layer?.masksToBounds = true
+         base.layer?.opacity = 0
+         // 图标层：下面是图标网格（PagerView 用系统动画左右滑、变糊变暗），上面是搜索框、页码点、文件夹、拖着的图标
+         content = NSView(frame: base.bounds)
+@@ -1048,35 +1078,14 @@ final class Controller: NSObject, NSApplicationDelegate {
+     }
+ 
+     private func updateGeo(for screen: NSScreen) {
+-        let f = screen.frame, v = screen.visibleFrame
++        let f = Self.panelFrame(on: screen)
+         var g = state.geo
+-        g.size = f.size
+-        // 上边留多少：要显示菜单栏就留出系统报的菜单栏高度（手势打开时它晚一点才滑出来，先留好）；
+-        // 不显示就由系统把菜单栏藏起来，整块屏幕都给启动台，只让开刘海
+-        let hasMenuBar = screen == NSScreen.screens.first || NSScreen.screensHaveSeparateSpaces
+-        let menuBar = settings.data.showMenuBar && hasMenuBar ? max(f.maxY - v.maxY, NSApp.mainMenu?.menuBarHeight ?? 0) : 0
+-        g.top = max(menuBar, screen.safeAreaInsets.top)
+-        var l = v.minX - f.minX, r = f.maxX - v.maxX, b = v.minY - f.minY
+-        // 程序坞一直显示（没设自动隐藏）：记下它实际占了多少，自动隐藏的浮出来时按这个留位置
+-        if screen == NSScreen.screens.first, !DockControl.autoHide {
+-            switch DockControl.orientation {
+-            case "left": DockControl.remember(l)
+-            case "right": DockControl.remember(r)
+-            default: DockControl.remember(b)
+-            }
+-        }
+-        if dockReserve && screen == NSScreen.screens.first {
+-            // 程序坞浮在上面、不占可用区域：按它的厚度预留好，图标不被挡住
+-            let t = DockControl.thickness
+-            switch DockControl.orientation {
+-            case "left": l = max(l, t)
+-            case "right": r = max(r, t)
+-            default: b = max(b, t)
+-            }
+-        }
+-        g.left = l
+-        g.right = r
+-        g.bottom = b
++        g.size = NSSize(width: f.width / Self.panelScale, height: f.height / Self.panelScale)
++        // 居中面板不占菜单栏或程序坞；这里都是逻辑画布的内边距。
++        g.top = 24
++        g.left = 12
++        g.right = 12
++        g.bottom = 10
+         g.autoFit(cols: settings.data.pageCols, rows: SettingsData.pageRows)
+         if g != state.geo {
+             let perChanged = g.perPage != state.geo.perPage
+@@ -1089,9 +1098,19 @@ final class Controller: NSObject, NSApplicationDelegate {
+     private func layout(on screen: NSScreen) {
+         updateGeo(for: screen)
+         laidOut = true
+-        let f = screen.frame
++        let f = Self.panelFrame(on: screen)
+         if win.frame != f { win.setFrame(f, display: false) }
+         if glassWin.frame != f { glassWin.setFrame(f, display: false) }
++        // NSWindow 调整物理 frame 后，恢复根视图的逻辑画布和子视图尺寸。
++        if let root = win.contentView {
++            root.setBoundsSize(state.geo.size)
++            content.frame = root.bounds
++            for view in content.subviews { view.frame = content.bounds }
++        }
++        if let root = glassWin.contentView {
++            root.setBoundsSize(state.geo.size)
++            backdrop.frame = root.bounds
++        }
+         pageJump()   // 屏幕宽度变了：第几页对应的位置也跟着变
+     }
+ 
+@@ -1402,9 +1421,11 @@ final class Controller: NSObject, NSApplicationDelegate {
+         siriMouseWatch = nil
+     }
+     private func alignSiriBar(tries: Int = 30) {
+-        guard laidOut, SiriAI.available, let sc = win.screen ?? NSScreen.main else { return }   // 启动台还没打开过：搜索框在哪还不知道，先不动
++        guard laidOut, SiriAI.available else { return }   // 启动台还没打开过：搜索框在哪还不知道，先不动
+         let r = state.geo.searchRect
+-        let midX = sc.frame.minX + r.midX, top = sc.frame.maxY - r.minY
++        let windowPoint = content.convert(NSPoint(x: r.midX, y: state.geo.H - r.minY), to: nil)
++        let screenPoint = win.convertPoint(toScreen: windowPoint)
++        let midX = screenPoint.x, top = screenPoint.y
+         let dragged = siriDragged
+         DispatchQueue.global(qos: .utility).async {
+             let domain = "com.apple.campo" as CFString
+@@ -1549,8 +1570,8 @@ final class Controller: NSObject, NSApplicationDelegate {
+         }
+         state.prepareForShow()
+         let screen = target ?? screenUnderMouse()
+-        dockReserve = DockControl.willReveal(on: screen)   // 手势打开时等图标清楚了再显示程序坞，跟着一起进退
+-        if !settings.data.showMenuBar { MenuBarControl.set(shown: false) }   // 不显示菜单栏：一打开就让系统把它藏起来
++        dockReserve = false
++        MenuBarControl.set(shown: nil)
+         layout(on: screen)
+         state.rescan()
+         state.refreshBadges()
+@@ -1776,6 +1797,7 @@ final class Controller: NSObject, NSApplicationDelegate {
+             self.park()
+             self.state.afterHide()
+             self.dockReserve = false
++            self.refreshUsageRankingWhenHidden()
+         }
+         if style == .instant { finish(); return }
+         if style == .siri && handoffBar && !SystemLook.reduceTransparency {
+@@ -2028,7 +2050,8 @@ final class Controller: NSObject, NSApplicationDelegate {
+     // MARK: 事件
+ 
+     private func point(_ e: NSEvent) -> CGPoint {
+-        CGPoint(x: e.locationInWindow.x, y: win.frame.height - e.locationInWindow.y)
++        let p = content.convert(e.locationInWindow, from: nil)
++        return CGPoint(x: p.x, y: content.bounds.height - p.y)
+     }
+ 
+     private func handle(_ e: NSEvent) -> NSEvent? {
+@@ -2046,7 +2069,8 @@ final class Controller: NSObject, NSApplicationDelegate {
+             if mine || NSApp.keyWindow === win { flagsChanged(e) }
+             return e
+         case .scrollWheel:
+-            guard mine else { return e }
++            // 非激活面板在部分系统/鼠标驱动下收到的滚动没有关联窗口。
++            guard mine || (e.window == nil && win.frame.contains(NSEvent.mouseLocation)) else { return e }
+             scroll(e)
+             return nil
+         case .leftMouseDown:
+@@ -2086,6 +2110,9 @@ final class Controller: NSObject, NSApplicationDelegate {
+ 
+     private func mouseDown(_ e: NSEvent) -> NSEvent? {
+         let p = point(e), s = state
++        // 页脚为真正的 SwiftUI 按钮，保留事件给按钮处理。
++        if s.pageCount > 1 && !s.searching && !s.clipOpen && s.openFolderID == nil
++            && abs(p.y - s.geo.dotsY) < 22 && abs(p.x - s.geo.areaMidX) < 220 { return e }
+         s.finishLanding()   // 图标还在落位的动画里：马上落好，这一下照常处理
+         if s.renaming {
+             if s.folderGeo.title.contains(p) { return e }
+@@ -2319,11 +2346,17 @@ final class Controller: NSObject, NSApplicationDelegate {
+     /// 这个位置是不是该交给程序坞了。
+     /// 程序坞一直显示：进了程序坞一截才算（边上那一条留给翻页）；自动隐藏：拖到屏幕最边上才算，程序坞会自己滑出来接
+     private func overDock(_ p: CGPoint) -> Bool {
+-        let g = state.geo, inside: CGFloat = 14, edge: CGFloat = 2
++        let local = content.convert(NSPoint(x: p.x, y: state.geo.H - p.y), to: nil)
++        let global = win.convertPoint(toScreen: local)
++        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
++        let axPoint = CGPoint(x: global.x, y: primaryHeight - global.y)
++        if let dock = DockTile.listFrame(), dock.insetBy(dx: -6, dy: -6).contains(axPoint) { return true }
++        guard let screen = win.screen else { return false }
++        let f = screen.frame, edge: CGFloat = 2
+         switch DockControl.orientation {
+-        case "left": return g.left > 0 ? p.x < g.left - inside : p.x <= edge
+-        case "right": return g.right > 0 ? p.x > g.W - g.right + inside : p.x >= g.W - edge
+-        default: return g.bottom > 0 ? p.y > g.H - g.bottom + inside : p.y >= g.H - edge
++        case "left": return global.x <= f.minX + edge
++        case "right": return global.x >= f.maxX - edge
++        default: return global.y <= f.minY + edge
+         }
+     }
+ 
+@@ -2386,6 +2419,8 @@ final class Controller: NSObject, NSApplicationDelegate {
+ 
+     private func scroll(_ e: NSEvent) {
+         let s = state
++        let deltaX = e.scrollingDeltaX / Self.panelScale
++        let deltaY = e.scrollingDeltaY / Self.panelScale
+         s.finishLanding()
+         guard s.draggingID == nil else { return }
+         // 搜索框里有字时：不翻页（滚轮、左右滑都不管），只认双指下拉 = 把这些字直接问 Siri AI（2026-12-01 我要的：搜到一半搜不出来时顺手交给它）
+@@ -2394,18 +2429,21 @@ final class Controller: NSObject, NSApplicationDelegate {
+         if inFolder && s.folderGeo.pages < 2 { return }
+         if e.hasPreciseScrollingDeltas {
+             if !e.momentumPhase.isEmpty { return }
++            let fresh = e.phase.contains(.began) || e.phase.contains(.mayBegin)
++                || (e.phase.contains(.changed) && e.timestamp - lastPreciseScroll > 0.25)
++            lastPreciseScroll = e.timestamp
+             let flip: CGFloat = naturalDeltas(e) ? 1 : -1   // 换算成手指方向（页面跟着手指走）
+-            let d = (abs(e.scrollingDeltaX) >= abs(e.scrollingDeltaY) ? e.scrollingDeltaX : e.scrollingDeltaY) * flip
++            let d = (abs(deltaX) >= abs(deltaY) ? deltaX : deltaY) * flip
+             if e.phase.isEmpty { if !s.searching { wheel(d, inFolder) }; return }
+-            if e.phase.contains(.began) {
++            if fresh {
+                 scrollAccum = 0
+                 swipeKind = settling ? .done : .undecided
+                 swipeSum = .zero
+                 swipeVel.reset()
+             }
+             if e.phase.contains(.began) || e.phase.contains(.changed) {
+-                swipeSum.x += e.scrollingDeltaX * flip
+-                swipeSum.y += e.scrollingDeltaY * flip
++                swipeSum.x += deltaX * flip
++                swipeSum.y += deltaY * flip
+                 // 先看清楚往哪边滑：明显是上下（不在文件夹里、没在排列图标）= 往下拉打开 Siri AI（最近拷贝开着时 = 收起它），往上滑什么都不做；左右照旧翻页
+                 if swipeKind == .undecided, abs(swipeSum.x) + abs(swipeSum.y) > 6 {
+                     let vertical = abs(swipeSum.y) > abs(swipeSum.x) * 1.3 && !inFolder && !s.editing
+@@ -2425,12 +2463,12 @@ final class Controller: NSObject, NSApplicationDelegate {
+                     break
+                 case .pull:
+                     // 下拉 = 切到 Siri AI：一拉够马上切（不等松手），这一下剩下的滑动不管；没拉够启动台不动。往上滑什么都不做
+-                    swipeVel.add(e.scrollingDeltaY * flip, at: e.timestamp)
++                    swipeVel.add(deltaY * flip, at: e.timestamp)
+                     if pullFollow(swipeSum.y, swipeVel.velocity(at: e.timestamp)) { swipeKind = .done }
+                 case .fold:
+                     // 最近拷贝开着时往下拉：列表跟着手指淡出、缩小、往下沉，背后图标跟着变清楚（搜索框不动）；往上滑什么都不做；
+                     // 拉过 46 点就算，手指不抬可以退回来，松手才决定：够了弹簧一收、列表收起，不够就弹回去（不震触控板）
+-                    swipeVel.add(e.scrollingDeltaY * flip, at: e.timestamp)
++                    swipeVel.add(deltaY * flip, at: e.timestamp)
+                     let y = max(0, swipeSum.y)
+                     s.clipFold = y <= 46 ? y / 46 * 0.8 : 0.8 + 0.15 * (1 - 46 / y)   // 过了门槛越拉越沉
+                     pullArm(y > 46)
+@@ -2462,7 +2500,7 @@ final class Controller: NSObject, NSApplicationDelegate {
+                 swipeKind = .undecided
+             }
+         } else {
+-            var d = e.scrollingDeltaY != 0 ? e.scrollingDeltaY : e.scrollingDeltaX
++            var d = deltaY != 0 ? deltaY : deltaX
+             if naturalDeltas(e) { d = -d }   // 换算成滚轮的实际转向
+             wheel(d, inFolder)
+         }
+@@ -3158,6 +3196,14 @@ final class Controller: NSObject, NSApplicationDelegate {
+     private func settingsChanged() {
+         let d = settings.data, old = appliedData
+         appliedData = d
++        if old?.autoSortByUsage != d.autoSortByUsage {
++            if d.autoSortByUsage {
++                UsageTracking.shared.start()
++                refreshUsageRankingWhenHidden()
++            } else {
++                UsageTracking.shared.stop()
++            }
++        }
+         applyMenuIcon()
+         applyGesture()
+         applySwitcher()
+@@ -3177,6 +3223,18 @@ final class Controller: NSObject, NSApplicationDelegate {
+         if visible, let w = win { state.refreshLabelInk(screen: w.frame, below: CGWindowID(w.windowNumber), on: w.screen) }
+     }
+ 
++    /// 只在面板完全收起后更新顺序，后台计算完成时再核对一次状态。
++    private func refreshUsageRankingWhenHidden() {
++        guard !quitting, settings.data.autoSortByUsage else { return }
++        UsageTracking.shared.checkpoint()
++        guard !visible, !win.isVisible, interactive == nil, NSApp.modalWindow == nil else { return }
++        state.refreshUsageRanking(ifAllowed: { [weak self] in
++            guard let self else { return false }
++            return !self.quitting && self.settings.data.autoSortByUsage && !self.visible
++                && !self.win.isVisible && self.interactive == nil && NSApp.modalWindow == nil
++        })
++    }
++
+     // MARK: 设置窗口
+ 
+     @objc func openSettings() {
+@@ -3289,38 +3347,26 @@ final class Controller: NSObject, NSApplicationDelegate {
+                     "مناسب لجهاز Mac جديد: تُوضع التطبيقات المخفية من البحث والأدوات المساعدة وتطبيقات Apple قليلة الاستخدام في مجلد واحد باسم «أدوات أخرى» (صفحة كاملة)، ويبقى Terminal والاختصارات وبقية التطبيقات خارجه، تطبيقات Apple أولًا، مرتبة حسب الاسم.") + "\n" + savedNote,
+                   L("换成默认布局", "Use Default", "Usar predeterminada", "استخدام الافتراضي")) else { return "" }
+         state.resetToDefault()
++        settings.data.autoSortByUsage = false
+         return L("已换成默认布局 ✅", "Default layout applied ✅", "Disposición predeterminada aplicada ✅", "تم تطبيق الترتيب الافتراضي ✅")
+     }
+ 
+-    /// 设置里的「自适应布局」：给用了一阵的电脑、老用户，按最近 30 天用得多少排；确认框里先说排完的样子
++    /// 重新按最近 30 天使用频率排列，末尾 20 个收进 Other。
+     func usageLayout() -> String {
+         let plan = state.usagePlan()
+-        guard plan.shown >= LauncherState.minUsedApps else {
+-            return L("这台电脑的使用记录还太少（新电脑或刚装的系统），先用「默认布局」，用一阵再来点这个",
+-                     "Not enough usage history on this Mac yet (new Mac or fresh system). Use Default Layout for now and try this later",
+-                     "Este Mac aún tiene poco historial de uso (Mac nuevo o sistema recién instalado). Usa la disposición predeterminada y prueba esto más adelante",
+-                     "سجل الاستخدام على هذا الـ Mac قليل بعد (جهاز جديد أو نظام مثبت حديثًا). استخدم الترتيب الافتراضي الآن وجرّب هذا لاحقًا")
+-        }
+-        let fda = ContentPermission.fullDiskOK
+-        let shown = plan.shown, folded = plan.folded
+-        let pagesText = plan.pages.count > 1 ? L("两页", "two pages", "dos páginas", "صفحتين") : L("一页", "one page", "una página", "صفحة واحدة")
+-        guard ask(L("按使用情况重新排列？", "Arrange by how much you use each app?", "¿Ordenar según cuánto usas cada app?", "هل تريد الترتيب حسب مدى استخدامك لكل تطبيق؟"),
+-                  L("适合用了一阵的电脑。排完是这样：第一个是「其他」文件夹，放 \(folded) 个最近一个月几乎没用过的 App 和搜索里屏蔽的 App；后面 \(shown) 个按用得多少排，最常用的在最前面，一共\(pagesText)。自己建的文件夹原样保留。",
+-                    "Best for a Mac you’ve used for a while. First comes an “Other” folder with \(folded) apps you’ve hardly used in the past month or hidden from search; then \(shown) apps by how much you use them, most used first, on \(pagesText). Your own folders stay as they are.",
+-                    "Ideal para un Mac que ya llevas tiempo usando. Primero va una carpeta “Otros” con \(folded) apps que casi no has usado en el último mes u ocultas en la búsqueda; después \(shown) apps según cuánto las usas, las más usadas primero, en \(pagesText). Tus carpetas se quedan como están.",
+-                    "مناسب لجهاز Mac تستخدمه منذ مدة. يأتي أولًا مجلد «أخرى» فيه \(folded) تطبيقًا بالكاد استخدمتها في الشهر الماضي أو مخفية من البحث، ثم \(shown) تطبيقًا حسب مدى استخدامها، الأكثر استخدامًا أولًا، في \(pagesText). مجلداتك تبقى كما هي.")
+-                  + "\n" + (fda ? L("看的是：屏幕使用时间（每个 App 在前台多久）、每天用过哪些 App、现在开着的 App，都只在本机读取。",
+-                                     "Based on Screen Time (how long each app is in front), which apps you open each day and which are open now. Read on this Mac only.",
+-                                     "Se basa en Tiempo de uso (cuánto tiempo está delante cada app), qué apps abres cada día y cuáles están abiertas ahora. Solo se lee en este Mac.",
+-                                     "يعتمد على مدة استخدام الجهاز (كم يبقى كل تطبيق في المقدمة)، والتطبيقات التي تفتحها كل يوم، والمفتوحة الآن. يُقرأ على هذا الـ Mac فقط.")
+-                               : L("看的是：每天用过哪些 App、现在开着的 App，都只在本机读取。在「权限」里允许「完全磁盘访问权限」后，还会看屏幕使用时间，排得更准。",
+-                                   "Based on which apps you open each day and which are open now, read on this Mac only. Allow Full Disk Access in Permissions to also use Screen Time for a better order.",
+-                                   "Se basa en qué apps abres cada día y cuáles están abiertas ahora, y solo se lee en este Mac. Permite el Acceso total al disco en Permisos para usar también Tiempo de uso y ordenar mejor.",
+-                                   "يعتمد على التطبيقات التي تفتحها كل يوم والمفتوحة الآن، ويُقرأ على هذا الـ Mac فقط. اسمح بالوصول الكامل إلى القرص في الأذونات لاستخدام مدة استخدام الجهاز أيضًا وترتيب أدق."))
++        guard plan.used >= LauncherState.minUsedApps else {
++            return L("这台电脑的使用记录还不足，暂时无法按使用频率排列。", "Not enough usage history on this Mac yet.")
++        }
++        let shown = plan.shown, folded = plan.folded, count = plan.pages.count
++        guard ask(L("按使用频率重新排列？", "Arrange by usage frequency?"),
++                  L("展开所有应用并按使用频率从高到低排列：外面 \(shown) 个，排名最后的 \(folded) 个放进末尾的「其他」文件夹，共 \(count) 页。",
++                    "Show \(shown) apps in order of usage frequency, most used first. Only the last \(folded) apps go into Other at the end. \(count) pages in total.")
++                  + "\n" + L("依据本机最近 30 天的使用记录；记录相同的应用按名称排列。", "Based on this Mac’s usage history over the past 30 days; ties are sorted by name.")
+                   + "\n" + savedNote,
+-                  L("重新排列", "Arrange", "Ordenar", "ترتيب")) else { return "" }
++                  L("重新排列", "Arrange")) else { return "" }
+         state.apply(plan.pages, plan.list)
+-        return L("已按使用情况排好 ✅ 外面 \(shown) 个，「其他」里 \(folded) 个", "Arranged by use ✅ \(shown) apps outside, \(folded) in “Other”", "Ordenado por uso ✅ \(shown) apps fuera, \(folded) en “Otros”", "تم الترتيب حسب الاستخدام ✅ \(shown) تطبيقًا في الخارج و\(folded) في «أخرى»")
++        settings.data.autoSortByUsage = true
++        return L("已按使用频率排好 ✅ 外面 \(shown) 个，「其他」里 \(folded) 个，共 \(count) 页", "Arranged by use ✅ \(shown) apps outside, \(folded) in Other, \(count) pages")
+     }
+ 
+     // MARK: 菜单栏右上角的小图标：不用打开启动台也能进设置（显示不显示由系统设置的「菜单栏」管）
+@@ -3606,6 +3652,9 @@ final class Controller: NSObject, NSApplicationDelegate {
+         about.target = self
+         am.addItem(about)
+         am.addItem(.separator())
++        let open = NSMenuItem(title: L("打开启动台", "Open Launchpad"), action: #selector(showLauncherAction), keyEquivalent: "l")
++        open.target = self
++        am.addItem(open)
+         let s = NSMenuItem(title: L("设置…", "Settings…", "Ajustes…", "الإعدادات…"), action: #selector(openGeneralSettings), keyEquivalent: ",")
+         s.target = self
+         am.addItem(s)
+@@ -3646,6 +3695,11 @@ final class Controller: NSObject, NSApplicationDelegate {
+         NSApp.mainMenu = main
+         NSApp.windowsMenu = wm
+     }
++
++    @objc private func showLauncherAction() {
++        settingsWindow?.orderOut(nil)
++        show()
++    }
+ }
+ 
+ extension Controller: NSDraggingSource {
+diff --git a/Sources/UsageTracking.swift b/Sources/UsageTracking.swift
+new file mode 100644
+index 0000000..c88a6db
+--- /dev/null
++++ b/Sources/UsageTracking.swift
+@@ -0,0 +1,228 @@
++// 仅在本机记录近30天的有效前台使用，供隐藏后的自动排列使用。
++import AppKit
++
++struct LocalUsageSummary: Sendable {
++    var days = 0
++    var minutes = 0.0
++    var activations = 0
++    var last: Date?
++}
++
++/// 按天聚合，不保存窗口标题、文档、按键或具体操作。
++struct LocalUsageHistory: Codable, Sendable {
++    struct Entry: Codable, Sendable {
++        var seconds = 0.0
++        var activations = 0
++        var last = Date.distantPast
++    }
++    var version = 1
++    var days: [String: [String: Entry]] = [:]
++
++    private static func cutoff(_ now: Date) -> Date {
++        Calendar.current.date(byAdding: .day, value: -29, to: Calendar.current.startOfDay(for: now))!
++    }
++    private static func key(_ date: Date) -> String {
++        String(Int(Calendar.current.startOfDay(for: date).timeIntervalSince1970))
++    }
++    @discardableResult
++    mutating func prune(at now: Date) -> Bool {
++        let cutoff = Self.cutoff(now).timeIntervalSince1970
++        let old = days.count
++        days = days.filter { (Double($0.key) ?? 0) >= cutoff }
++        return old != days.count
++    }
++    mutating func credit(bundleID: String, from start: Date, to end: Date, activationAt: Date?) {
++        let cutoff = Self.cutoff(end)
++        var cursor = max(start, cutoff)
++        while cursor < end {
++            let nextDay = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: cursor))!
++            let stop = min(end, nextDay)
++            let key = Self.key(cursor)
++            var entry = days[key]?[bundleID] ?? Entry()
++            entry.seconds += stop.timeIntervalSince(cursor)
++            entry.last = max(entry.last, stop)
++            days[key, default: [:]][bundleID] = entry
++            cursor = stop
++        }
++        if let date = activationAt, date >= cutoff, date <= end {
++            let key = Self.key(date)
++            var entry = days[key]?[bundleID] ?? Entry()
++            entry.activations += 1
++            entry.last = max(entry.last, date)
++            days[key, default: [:]][bundleID] = entry
++        }
++        prune(at: end)
++    }
++    func summaries(since: Date) -> [String: LocalUsageSummary] {
++        let firstDay = Calendar.current.startOfDay(for: since).timeIntervalSince1970
++        var result: [String: LocalUsageSummary] = [:]
++        for (day, apps) in days where (Double(day) ?? 0) >= firstDay {
++            for (bundle, entry) in apps where entry.seconds > 0 || entry.activations > 0 {
++                var sum = result[bundle] ?? LocalUsageSummary()
++                sum.days += 1
++                sum.minutes += entry.seconds / 60
++                sum.activations += entry.activations
++                sum.last = max(sum.last ?? .distantPast, entry.last)
++                result[bundle] = sum
++            }
++        }
++        return result
++    }
++}
++
++/// 主线程接口；常规应用一次前台停留至少10秒，才记为一次有效使用。
++final class UsageTracking {
++    typealias Summary = LocalUsageSummary
++    static let shared = UsageTracking()
++    private struct Session {
++        let bundleID: String
++        let startedAt: Date
++        let startedUptime: TimeInterval
++        var creditedUptime: TimeInterval
++        var counted = false
++    }
++    private let dataURL: URL
++    private let now: () -> Date
++    private let uptime: () -> TimeInterval
++    private let writer = DispatchQueue(label: "qdt.usage-history", qos: .utility)
++    private var history: LocalUsageHistory
++    private var session: Session?
++    private var observers: [NSObjectProtocol] = []
++    private var distributedObservers: [NSObjectProtocol] = []
++    private var timer: Timer?
++    private var pauses = Set<String>()
++    private var started = false
++    private(set) var revision = 0
++
++    init(dataURL: URL = Store.dir.appendingPathComponent(".usage-history.json"),
++         now: @escaping () -> Date = Date.init,
++         uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
++        self.dataURL = dataURL
++        self.now = now
++        self.uptime = uptime
++        if let data = try? Data(contentsOf: dataURL), let saved = try? JSONDecoder().decode(LocalUsageHistory.self, from: data) {
++            history = saved
++        } else {
++            history = LocalUsageHistory()
++        }
++    }
++
++    func start() {
++        guard !started else { return }
++        started = true
++        if history.prune(at: now()) { revision += 1; save() }
++        let center = NSWorkspace.shared.notificationCenter
++        observers.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
++            self?.switchTo(note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
++        })
++        let events: [(Notification.Name, String, Bool)] = [
++            (NSWorkspace.willSleepNotification, "sleep", true),
++            (NSWorkspace.didWakeNotification, "sleep", false),
++            (NSWorkspace.screensDidSleepNotification, "screen", true),
++            (NSWorkspace.screensDidWakeNotification, "screen", false),
++            (NSWorkspace.sessionDidResignActiveNotification, "session", true),
++            (NSWorkspace.sessionDidBecomeActiveNotification, "session", false),
++        ]
++        for (name, reason, pausing) in events {
++            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
++                guard let self else { return }
++                if pausing { self.pause(reason) } else { self.resume(reason) }
++            })
++        }
++        let distributed = DistributedNotificationCenter.default()
++        for (name, pausing) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
++            distributedObservers.append(distributed.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
++                if pausing { self?.pause("locked") } else { self?.resume("locked") }
++            })
++        }
++        switchTo(NSWorkspace.shared.frontmostApplication)
++        let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
++            guard let self else { return }
++            self.switchTo(NSWorkspace.shared.frontmostApplication)
++            self.checkpoint()
++        }
++        timer.tolerance = 5
++        RunLoop.main.add(timer, forMode: .common)
++        self.timer = timer
++    }
++
++    func stop() {
++        guard started else { return }
++        checkpoint()
++        session = nil
++        timer?.invalidate()
++        timer = nil
++        let center = NSWorkspace.shared.notificationCenter
++        for observer in observers { center.removeObserver(observer) }
++        observers.removeAll()
++        let distributed = DistributedNotificationCenter.default()
++        for observer in distributedObservers { distributed.removeObserver(observer) }
++        distributedObservers.removeAll()
++        pauses.removeAll()
++        started = false
++        save(synchronous: true)
++    }
++
++    private func switchTo(_ app: NSRunningApplication?) {
++        let bundle = app.flatMap { app -> String? in
++            guard app.activationPolicy == .regular, let bundle = app.bundleIdentifier,
++                  bundle != Bundle.main.bundleIdentifier else { return nil }
++            return bundle
++        }
++        activate(bundleID: bundle)
++    }
++
++    private func activate(bundleID bundle: String?) {
++        guard bundle != session?.bundleID else { return }
++        checkpoint()
++        session = nil
++        guard started, pauses.isEmpty, let bundle else { return }
++        let uptime = self.uptime()
++        session = Session(bundleID: bundle, startedAt: now(), startedUptime: uptime, creditedUptime: uptime)
++    }
++
++    private func pause(_ reason: String) {
++        checkpoint()
++        session = nil
++        pauses.insert(reason)
++    }
++
++    private func resume(_ reason: String) {
++        pauses.remove(reason)
++        if pauses.isEmpty { switchTo(NSWorkspace.shared.frontmostApplication) }
++    }
++
++    func checkpoint() {
++        let now = self.now()
++        if history.prune(at: now) { revision += 1; save() }
++        guard var current = session else { return }
++        let uptime = self.uptime()
++        guard uptime - current.startedUptime >= 10 else { return }
++        let elapsed = max(0, uptime - current.creditedUptime)
++        guard elapsed > 0 else { return }
++        history.credit(bundleID: current.bundleID, from: now.addingTimeInterval(-elapsed), to: now,
++                       activationAt: current.counted ? nil : current.startedAt)
++        current.counted = true
++        current.creditedUptime = uptime
++        session = current
++        revision += 1
++        save()
++    }
++
++    func snapshot(since: Date) -> [String: Summary] {
++        checkpoint()
++        return history.summaries(since: since)
++    }
++
++    private func save(synchronous: Bool = false) {
++        let history = history, url = dataURL
++        let write = {
++            do {
++                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
++                try JSONEncoder().encode(history).write(to: url, options: .atomic)
++                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
++            } catch { Store.log("保存本机使用记录失败：\(error.localizedDescription)") }
++        }
++        if synchronous { writer.sync(execute: write) } else { writer.async(execute: write) }
++    }
++}

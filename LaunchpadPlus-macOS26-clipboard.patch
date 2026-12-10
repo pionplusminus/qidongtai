@@ -1,0 +1,37 @@
+diff --git a/Sources/Clipboard.swift b/Sources/Clipboard.swift
+index 3055750..9342a7b 100644
+--- a/Sources/Clipboard.swift
++++ b/Sources/Clipboard.swift
+@@ -55,6 +55,8 @@ final class ClipboardHistory: ObservableObject {
+     }
+ 
+     private func check() {
++        // 本机部署：仅启用启动台时，不读取或记录剪贴板。
++        guard AppSettings.shared.data.clipHotOn || AppSettings.shared.data.spotlightOn else { return }
+         let pb = NSPasteboard.general
+         guard pb.changeCount != lastCount else { return }
+         lastCount = pb.changeCount
+diff --git a/Sources/Settings.swift b/Sources/Settings.swift
+index d06e071..756ea0a 100644
+--- a/Sources/Settings.swift
++++ b/Sources/Settings.swift
+@@ -841,7 +841,8 @@ enum Permissions {
+                          }, important: true))
+         list.append(Item(name: L("读取剪贴板", "Clipboard access", "Acceso al portapapeles", "الوصول إلى الحافظة"), why: L("「最近拷贝」要记住拷贝过的内容", "Lets Recent Copies remember what you copy", "Permite que Copias recientes recuerde lo que copias", "يتيح للنسخ الأخيرة تذكّر ما تنسخه"),
+                          ok: { ClipboardHistory.needsPermission ? ClipboardHistory.readAllowed : nil },
+-                         fix: { _ = NSPasteboard.general.string(forType: .string); open(privacy + "?Privacy_Pasteboard") }, onMain: true))
++                         fix: { _ = NSPasteboard.general.string(forType: .string); open(privacy + "?Privacy_Pasteboard") },
++                         needed: { AppSettings.shared.data.clipHotOn || AppSettings.shared.data.spotlightOn }, onMain: true))
+         list.append(Item(name: L("录屏与系统录音", "Screen & System Audio Recording", "Grabación de pantalla y audio del sistema", "تسجيل الشاشة وصوت النظام"), why: L("「截图问 AI」要截下你框选的那一块屏幕", "Lets Ask AI capture the part of the screen you select", "Permite que Preguntar a la IA capture la zona de pantalla que selecciones", "يتيح لميزة اسأل الذكاء الاصطناعي التقاط الجزء الذي تحدده من الشاشة"),
+                          ok: { AppSettings.shared.data.askOn ? CGPreflightScreenCaptureAccess() : nil },
+                          fix: { CGRequestScreenCaptureAccess(); open(privacy + "?Privacy_ScreenCapture") }))
+@@ -908,7 +909,8 @@ enum Permissions {
+         #if PERSONAL
+         _ = try? FileManager.default.contentsOfDirectory(atPath: NSHomeDirectory() + "/Documents/PY")
+         #endif
+-        if ClipboardHistory.needsPermission && !ClipboardHistory.readAllowed {
++        if (AppSettings.shared.data.clipHotOn || AppSettings.shared.data.spotlightOn)
++            && ClipboardHistory.needsPermission && !ClipboardHistory.readAllowed {
+             _ = NSPasteboard.general.string(forType: .string)   // 让系统自己问一次
+         }
+     }
